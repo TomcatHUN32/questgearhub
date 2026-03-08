@@ -119,6 +119,7 @@ class Event(BaseModel):
     title: str
     description: str
     date: datetime
+    end_date: Optional[datetime] = None
     city: str
     entry_fee: float
     is_official: bool = False
@@ -134,6 +135,7 @@ class EventCreate(BaseModel):
     title: str
     description: str
     date: datetime
+    end_date: Optional[datetime] = None
     city: str
     entry_fee: float
     is_official: bool = False
@@ -212,7 +214,7 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
             raise HTTPException(status_code=401, detail="Invalid token")
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token")
-    
+
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
     if user is None:
         raise HTTPException(status_code=401, detail="User not found")
@@ -243,7 +245,6 @@ async def disconnect(sid):
         )
         await sio.emit('user_status_change', {"user_id": user_id, "status": "offline"}, skip_sid=sid)
     logger.info(f"Client disconnected: {sid}")
-
 @sio.event
 async def join_room(sid, data):
     user_id = data.get("user_id")
@@ -263,7 +264,7 @@ async def send_message(sid, data):
     from_user_id = data.get("from_user_id")
     to_user_id = data.get("to_user_id")
     content = data.get("content")
-    
+
     message_id = 'msg_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
     message_data = {
         "message_id": message_id,
@@ -273,7 +274,7 @@ async def send_message(sid, data):
         "read_status": False,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
-    
+
     await db.messages.insert_one(message_data.copy())
     await sio.emit('receive_message', message_data, room=to_user_id)
     await sio.emit('receive_message', message_data, room=from_user_id)
@@ -289,11 +290,11 @@ async def register(user_data: UserCreate):
     existing = await db.users.find_one({"$or": [{"email": user_data.email}, {"username": user_data.username}]}, {"_id": 0})
     if existing:
         raise HTTPException(status_code=400, detail="Email vagy felhasználónév már létezik")
-    
+
     user_id = generate_user_id()
     payment_ref = generate_unique_reference()
     verification_token = secrets.token_urlsafe(32)
-    
+
     user_doc = {
         "user_id": user_id,
         "username": user_data.username,
@@ -311,10 +312,10 @@ async def register(user_data: UserCreate):
         "verification_token": verification_token,
         "created_at": datetime.now(timezone.utc).isoformat()
     }
-    
+
     await db.users.insert_one(user_doc.copy())
-    
-    verification_link = f"https://car-social-4.preview.emergentagent.com/api/auth/verify-email/{verification_token}"
+
+    verification_link = f"https://questgearhub.com/api/auth/verify-email/{verification_token}"
     email_html = f"""
     <html>
     <body style="font-family: Arial, sans-serif; padding: 20px;">
@@ -326,7 +327,7 @@ async def register(user_data: UserCreate):
     </body>
     </html>
     """
-    
+
     try:
         await asyncio.to_thread(resend.Emails.send, {
             "from": SENDER_EMAIL,
@@ -336,36 +337,34 @@ async def register(user_data: UserCreate):
         })
     except Exception as e:
         logger.error(f"Email küldési hiba: {e}")
-    
+
     token = create_access_token({"sub": user_id})
     return {"token": token, "user_id": user_id, "unique_payment_reference": payment_ref}
 
 @fastapi_app.get("/api/auth/verify-email/{token}")
 async def verify_email(token: str):
     from fastapi.responses import RedirectResponse
-    
+
     user = await db.users.find_one({"verification_token": token}, {"_id": 0})
     if not user:
-        # Redirect to frontend with error
         return RedirectResponse(url="https://car-social-4.preview.emergentagent.com/?verified=error")
-    
+
     await db.users.update_one(
         {"user_id": user["user_id"]},
         {"$set": {"email_verified": True}, "$unset": {"verification_token": ""}}
     )
-    
-    # Redirect to frontend login page with success message
-    return RedirectResponse(url="https://car-social-4.preview.emergentagent.com/?verified=success")
+
+    return RedirectResponse(url="https://questgearhub.com/?verified=success")
 
 @fastapi_app.post("/api/auth/login")
 async def login(user_data: UserLogin):
     user = await db.users.find_one({"email": user_data.email}, {"_id": 0})
     if not user or not verify_password(user_data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Hibás email vagy jelszó")
-    
+
     if not user.get("email_verified", False):
         raise HTTPException(status_code=403, detail="Email cím nincs megerősítve. Kérjük ellenőrizd az email fiókodat!")
-    
+
     token = create_access_token({"sub": user["user_id"]})
     user.pop("password_hash", None)
     user.pop("verification_token", None)
@@ -387,7 +386,7 @@ async def update_profile(update_data: UserProfileUpdate, current_user: User = De
     update_dict = {k: v for k, v in update_data.model_dump().items() if v is not None}
     if not update_dict:
         return {"message": "Nincs frissítendő adat"}
-    
+
     await db.users.update_one({"user_id": current_user.user_id}, {"$set": update_dict})
     return {"message": "Profil frissítve"}
 
@@ -397,8 +396,7 @@ async def search_users(query: str, current_user: User = Depends(get_current_user
         {"username": {"$regex": query, "$options": "i"}},
         {"_id": 0, "user_id": 1, "username": 1, "profile_pic": 1}
     ).limit(10).to_list(10)
-    
-    # Add friendship status for each user
+
     for user in users:
         if user["user_id"] == current_user.user_id:
             user["friendship_status"] = "self"
@@ -409,44 +407,43 @@ async def search_users(query: str, current_user: User = Depends(get_current_user
                     {"from_user_id": user["user_id"], "to_user_id": current_user.user_id}
                 ]
             }, {"_id": 0, "status": 1})
-            
+
             if friend_request:
                 user["friendship_status"] = friend_request["status"]
             else:
                 user["friendship_status"] = "none"
-    
+
     return users
 
 @fastapi_app.post("/api/friends/request")
 async def send_friend_request(to_user_id: str, current_user: User = Depends(get_current_user)):
     if to_user_id == current_user.user_id:
         raise HTTPException(status_code=400, detail="Nem küldhetsz ismerős kérést önmagadnak")
-    
-    # Check if already friends
+
     already_friends = await db.friend_requests.find_one({
         "$or": [
             {"from_user_id": current_user.user_id, "to_user_id": to_user_id, "status": "accepted"},
             {"from_user_id": to_user_id, "to_user_id": current_user.user_id, "status": "accepted"}
         ]
     }, {"_id": 0})
-    
+
     if already_friends:
         raise HTTPException(status_code=400, detail="Már ismerősök vagytok")
-    
+
     existing = await db.friend_requests.find_one({
         "$or": [
             {"from_user_id": current_user.user_id, "to_user_id": to_user_id, "status": "pending"},
             {"from_user_id": to_user_id, "to_user_id": current_user.user_id, "status": "pending"}
         ]
     }, {"_id": 0})
-    
+
     if existing:
         raise HTTPException(status_code=400, detail="Már létezik függőben lévő kérés")
-    
+
     to_user = await db.users.find_one({"user_id": to_user_id}, {"_id": 0, "username": 1})
     if not to_user:
         raise HTTPException(status_code=404, detail="Felhasználó nem található")
-    
+
     request_id = 'req_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
     request_doc = {
         "request_id": request_id,
@@ -457,16 +454,15 @@ async def send_friend_request(to_user_id: str, current_user: User = Depends(get_
         "status": "pending",
         "created_at": datetime.now(timezone.utc).isoformat()
     }
-    
+
     await db.friend_requests.insert_one(request_doc.copy())
     return {"message": "Ismerős kérés elküldve", "request_id": request_id}
-
 @fastapi_app.put("/api/friends/accept/{request_id}")
 async def accept_friend_request(request_id: str, current_user: User = Depends(get_current_user)):
     request = await db.friend_requests.find_one({"request_id": request_id, "to_user_id": current_user.user_id}, {"_id": 0})
     if not request:
         raise HTTPException(status_code=404, detail="Kérés nem található")
-    
+
     await db.friend_requests.update_one({"request_id": request_id}, {"$set": {"status": "accepted"}})
     return {"message": "Ismerős elfogadva"}
 
@@ -475,7 +471,7 @@ async def reject_friend_request(request_id: str, current_user: User = Depends(ge
     request = await db.friend_requests.find_one({"request_id": request_id, "to_user_id": current_user.user_id}, {"_id": 0})
     if not request:
         raise HTTPException(status_code=404, detail="Kérés nem található")
-    
+
     await db.friend_requests.update_one({"request_id": request_id}, {"$set": {"status": "rejected"}})
     return {"message": "Ismerős elutasítva"}
 
@@ -498,34 +494,33 @@ async def get_friends(current_user: User = Depends(get_current_user)):
         },
         {"_id": 0}
     ).to_list(1000)
-    
+
     friend_ids = []
     for req in requests:
         if req["from_user_id"] == current_user.user_id:
             friend_ids.append(req["to_user_id"])
         else:
             friend_ids.append(req["from_user_id"])
-    
+
     friends = await db.users.find(
         {"user_id": {"$in": friend_ids}},
         {"_id": 0, "user_id": 1, "username": 1, "profile_pic": 1, "online_status": 1, "last_seen": 1}
     ).to_list(1000)
-    
+
     return friends
 
 @fastapi_app.get("/api/friends/status/{target_user_id}")
 async def get_friendship_status(target_user_id: str, current_user: User = Depends(get_current_user)):
-    """Get friendship status between current user and target user"""
     if target_user_id == current_user.user_id:
         return {"status": "self"}
-    
+
     friend_request = await db.friend_requests.find_one({
         "$or": [
             {"from_user_id": current_user.user_id, "to_user_id": target_user_id},
             {"from_user_id": target_user_id, "to_user_id": current_user.user_id}
         ]
     }, {"_id": 0, "status": 1})
-    
+
     if friend_request:
         return {"status": friend_request["status"]}
     return {"status": "none"}
@@ -544,7 +539,7 @@ async def create_post(post_data: PostCreate, current_user: User = Depends(get_cu
         "comment_count": 0,
         "created_at": datetime.now(timezone.utc).isoformat()
     }
-    
+
     await db.posts.insert_one(post_doc.copy())
     if isinstance(post_doc["created_at"], str):
         post_doc["created_at"] = datetime.fromisoformat(post_doc["created_at"])
@@ -571,10 +566,10 @@ async def delete_post(post_id: str, current_user: User = Depends(get_current_use
     post = await db.posts.find_one({"post_id": post_id}, {"_id": 0})
     if not post:
         raise HTTPException(status_code=404, detail="Bejegyzés nem található")
-    
+
     if post["user_id"] != current_user.user_id and current_user.role != 1:
         raise HTTPException(status_code=403, detail="Nincs jogosultság")
-    
+
     await db.posts.delete_one({"post_id": post_id})
     await db.reactions.delete_many({"post_id": post_id})
     await db.comments.delete_many({"post_id": post_id})
@@ -585,9 +580,9 @@ async def react_to_post(post_id: str, reaction_data: ReactionCreate, current_use
     post = await db.posts.find_one({"post_id": post_id}, {"_id": 0})
     if not post:
         raise HTTPException(status_code=404, detail="Bejegyzés nem található")
-    
+
     existing = await db.reactions.find_one({"post_id": post_id, "user_id": current_user.user_id}, {"_id": 0})
-    
+
     if existing:
         await db.reactions.update_one(
             {"post_id": post_id, "user_id": current_user.user_id},
@@ -605,10 +600,10 @@ async def react_to_post(post_id: str, reaction_data: ReactionCreate, current_use
             "created_at": datetime.now(timezone.utc).isoformat()
         }
         await db.reactions.insert_one(reaction_doc.copy())
-        
+
         count = await db.reactions.count_documents({"post_id": post_id})
         await db.posts.update_one({"post_id": post_id}, {"$set": {"reaction_count": count}})
-        
+
         return {"message": "Reakció hozzáadva", "reaction_id": reaction_id}
 
 @fastapi_app.get("/api/posts/{post_id}/reactions")
@@ -621,7 +616,7 @@ async def add_comment(post_id: str, comment_data: CommentCreate, current_user: U
     post = await db.posts.find_one({"post_id": post_id}, {"_id": 0})
     if not post:
         raise HTTPException(status_code=404, detail="Bejegyzés nem található")
-    
+
     comment_id = 'comment_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
     comment_doc = {
         "comment_id": comment_id,
@@ -632,12 +627,12 @@ async def add_comment(post_id: str, comment_data: CommentCreate, current_user: U
         "content": comment_data.content,
         "created_at": datetime.now(timezone.utc).isoformat()
     }
-    
+
     await db.comments.insert_one(comment_doc.copy())
-    
+
     count = await db.comments.count_documents({"post_id": post_id})
     await db.posts.update_one({"post_id": post_id}, {"$set": {"comment_count": count}})
-    
+
     if isinstance(comment_doc["created_at"], str):
         comment_doc["created_at"] = datetime.fromisoformat(comment_doc["created_at"])
     return Comment(**comment_doc)
@@ -655,17 +650,16 @@ async def delete_comment(comment_id: str, current_user: User = Depends(get_curre
     comment = await db.comments.find_one({"comment_id": comment_id}, {"_id": 0})
     if not comment:
         raise HTTPException(status_code=404, detail="Komment nem található")
-    
+
     if comment["user_id"] != current_user.user_id and current_user.role != 1:
         raise HTTPException(status_code=403, detail="Nincs jogosultság")
-    
+
     await db.comments.delete_one({"comment_id": comment_id})
-    
+
     count = await db.comments.count_documents({"post_id": comment["post_id"]})
     await db.posts.update_one({"post_id": comment["post_id"]}, {"$set": {"comment_count": count}})
-    
-    return {"message": "Komment törölve"}
 
+    return {"message": "Komment törölve"}
 @fastapi_app.post("/api/events", response_model=Event)
 async def create_event(event_data: EventCreate, current_user: User = Depends(get_current_user)):
     event_id = 'event_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
@@ -676,6 +670,7 @@ async def create_event(event_data: EventCreate, current_user: User = Depends(get
         "title": event_data.title,
         "description": event_data.description,
         "date": event_data.date.isoformat(),
+        "end_date": event_data.end_date.isoformat() if event_data.end_date else None,
         "city": event_data.city,
         "entry_fee": event_data.entry_fee,
         "is_official": event_data.is_official,
@@ -687,10 +682,13 @@ async def create_event(event_data: EventCreate, current_user: User = Depends(get
         "not_going_count": 0,
         "created_at": datetime.now(timezone.utc).isoformat()
     }
-    
+
     await db.events.insert_one(event_doc.copy())
+
     if isinstance(event_doc["date"], str):
         event_doc["date"] = datetime.fromisoformat(event_doc["date"])
+    if event_doc.get("end_date") and isinstance(event_doc["end_date"], str):
+        event_doc["end_date"] = datetime.fromisoformat(event_doc["end_date"])
     if isinstance(event_doc["created_at"], str):
         event_doc["created_at"] = datetime.fromisoformat(event_doc["created_at"])
     return Event(**event_doc)
@@ -701,24 +699,56 @@ async def get_events(current_user: User = Depends(get_current_user)):
         events = await db.events.find({}, {"_id": 0}).sort("date", 1).to_list(100)
     else:
         events = await db.events.find({"status": "approved"}, {"_id": 0}).sort("date", 1).to_list(100)
-    
+
     for event in events:
         if isinstance(event["date"], str):
             event["date"] = datetime.fromisoformat(event["date"])
+        if event.get("end_date") and isinstance(event["end_date"], str):
+            event["end_date"] = datetime.fromisoformat(event["end_date"])
         if isinstance(event["created_at"], str):
             event["created_at"] = datetime.fromisoformat(event["created_at"])
     return [Event(**event) for event in events]
 
 @fastapi_app.get("/api/events/highlighted", response_model=List[Event])
 async def get_highlighted_events(current_user: User = Depends(get_current_user)):
+
+    now = datetime.now(timezone.utc).isoformat()
+
     events = await db.events.find(
-        {"status": "approved", "highlighted": True},
+        {
+            "status": "approved",
+            "highlighted": True,
+            "$or": [
+                {"end_date": {"$gt": now}},
+                {
+                    "$and": [
+                        {"$or": [{"end_date": None}, {"end_date": {"$exists": False}}]},
+                        {"date": {"$gt": now}}
+                    ]
+                }
+            ]
+        },
         {"_id": 0}
     ).sort("date", 1).limit(5).to_list(5)
-    
+
+    for event in events:
+
+        if isinstance(event["date"], str):
+            event["date"] = datetime.fromisoformat(event["date"])
+
+        if event.get("end_date") and isinstance(event["end_date"], str):
+            event["end_date"] = datetime.fromisoformat(event["end_date"])
+
+        if isinstance(event["created_at"], str):
+            event["created_at"] = datetime.fromisoformat(event["created_at"])
+
+    return [Event(**event) for event in events]
+
     for event in events:
         if isinstance(event["date"], str):
             event["date"] = datetime.fromisoformat(event["date"])
+        if event.get("end_date") and isinstance(event["end_date"], str):
+            event["end_date"] = datetime.fromisoformat(event["end_date"])
         if isinstance(event["created_at"], str):
             event["created_at"] = datetime.fromisoformat(event["created_at"])
     return [Event(**event) for event in events]
@@ -728,12 +758,14 @@ async def get_event(event_id: str, current_user: User = Depends(get_current_user
     event = await db.events.find_one({"event_id": event_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Esemény nem található")
-    
+
     if event["status"] != "approved" and current_user.role != 1:
         raise HTTPException(status_code=403, detail="Esemény még nem jóváhagyott")
-    
+
     if isinstance(event["date"], str):
         event["date"] = datetime.fromisoformat(event["date"])
+    if event.get("end_date") and isinstance(event["end_date"], str):
+        event["end_date"] = datetime.fromisoformat(event["end_date"])
     if isinstance(event["created_at"], str):
         event["created_at"] = datetime.fromisoformat(event["created_at"])
     return Event(**event)
@@ -743,9 +775,9 @@ async def rsvp_event(event_id: str, rsvp_data: RSVPCreate, current_user: User = 
     event = await db.events.find_one({"event_id": event_id, "status": "approved"}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Esemény nem található")
-    
+
     existing = await db.rsvps.find_one({"event_id": event_id, "user_id": current_user.user_id}, {"_id": 0})
-    
+
     if existing:
         await db.rsvps.update_one(
             {"event_id": event_id, "user_id": current_user.user_id},
@@ -761,15 +793,15 @@ async def rsvp_event(event_id: str, rsvp_data: RSVPCreate, current_user: User = 
             "created_at": datetime.now(timezone.utc).isoformat()
         }
         await db.rsvps.insert_one(rsvp_doc.copy())
-    
+
     going_count = await db.rsvps.count_documents({"event_id": event_id, "status": "going"})
     not_going_count = await db.rsvps.count_documents({"event_id": event_id, "status": "not_going"})
-    
+
     await db.events.update_one(
         {"event_id": event_id},
         {"$set": {"going_count": going_count, "not_going_count": not_going_count}}
     )
-    
+
     return {"message": "RSVP rögzítve"}
 
 @fastapi_app.post("/api/events/{event_id}/highlight")
@@ -777,23 +809,23 @@ async def highlight_event(event_id: str, current_user: User = Depends(get_curren
     event = await db.events.find_one({"event_id": event_id, "user_id": current_user.user_id}, {"_id": 0})
     if not event:
         raise HTTPException(status_code=404, detail="Esemény nem található vagy nincs jogosultság")
-    
+
     if event["highlighted"] or event["highlighted_pending"]:
         raise HTTPException(status_code=400, detail="Esemény már kiemelt vagy kiemelés alatt áll")
-    
+
     if current_user.wallet_balance < 2000:
         raise HTTPException(status_code=400, detail="Nincs elegendő egyenleg (2000 Ft szükséges)")
-    
+
     await db.users.update_one(
         {"user_id": current_user.user_id},
         {"$inc": {"wallet_balance": -2000}}
     )
-    
+
     await db.events.update_one(
         {"event_id": event_id},
         {"$set": {"highlighted_pending": True}}
     )
-    
+
     return {"message": "Kiemelés kérelem elküldve, admin jóváhagyásra vár"}
 
 @fastapi_app.get("/api/wallet/balance")
@@ -804,7 +836,7 @@ async def get_wallet_balance(current_user: User = Depends(get_current_user)):
 @fastapi_app.post("/api/wallet/topup")
 async def topup_wallet(payment_data: PaymentCreate, current_user: User = Depends(get_current_user)):
     user = await db.users.find_one({"user_id": current_user.user_id}, {"_id": 0, "unique_payment_reference": 1})
-    
+
     payment_id = 'pay_' + ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
     payment_doc = {
         "payment_id": payment_id,
@@ -816,7 +848,7 @@ async def topup_wallet(payment_data: PaymentCreate, current_user: User = Depends
         "status": "pending",
         "created_at": datetime.now(timezone.utc).isoformat()
     }
-    
+
     await db.payments.insert_one(payment_doc.copy())
     return {"message": "Fizetés kérelem elküldve, admin jóváhagyásra vár", "payment_id": payment_id, "unique_reference": user["unique_payment_reference"]}
 
@@ -824,7 +856,6 @@ async def topup_wallet(payment_data: PaymentCreate, current_user: User = Depends
 async def get_wallet_transactions(current_user: User = Depends(get_current_user)):
     payments = await db.payments.find({"user_id": current_user.user_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
     return payments
-
 @fastapi_app.get("/api/admin/users")
 async def admin_get_users(admin: User = Depends(get_admin_user)):
     users = await db.users.find({}, {"_id": 0, "password_hash": 0, "verification_token": 0}).to_list(1000)
@@ -834,7 +865,7 @@ async def admin_get_users(admin: User = Depends(get_admin_user)):
 async def admin_delete_user(user_id: str, admin: User = Depends(get_admin_user)):
     if user_id == admin.user_id:
         raise HTTPException(status_code=400, detail="Nem törölheted saját magad")
-    
+
     await db.users.delete_one({"user_id": user_id})
     await db.posts.delete_many({"user_id": user_id})
     await db.comments.delete_many({"user_id": user_id})
@@ -846,13 +877,12 @@ async def admin_delete_user(user_id: str, admin: User = Depends(get_admin_user))
 async def admin_update_role(user_id: str, role: int, admin: User = Depends(get_admin_user)):
     if role not in [0, 1]:
         raise HTTPException(status_code=400, detail="Érvénytelen role érték")
-    
+
     await db.users.update_one({"user_id": user_id}, {"$set": {"role": role}})
     return {"message": "Role frissítve"}
 
 @fastapi_app.put("/api/admin/users/{user_id}/verify-email")
 async def admin_verify_email(user_id: str, admin: User = Depends(get_admin_user)):
-    """Admin manually verifies a user's email"""
     result = await db.users.update_one(
         {"user_id": user_id},
         {"$set": {"email_verified": True}, "$unset": {"verification_token": ""}}
@@ -909,7 +939,7 @@ async def admin_reject_highlight(event_id: str, admin: User = Depends(get_admin_
             {"user_id": event["user_id"]},
             {"$inc": {"wallet_balance": 2000}}
         )
-    
+
     await db.events.update_one(
         {"event_id": event_id},
         {"$set": {"highlighted_pending": False}}
@@ -926,20 +956,20 @@ async def admin_approve_payment(payment_id: str, admin: User = Depends(get_admin
     payment = await db.payments.find_one({"payment_id": payment_id}, {"_id": 0})
     if not payment:
         raise HTTPException(status_code=404, detail="Fizetés nem található")
-    
+
     if payment["status"] != "pending":
         raise HTTPException(status_code=400, detail="Fizetés már feldolgozva")
-    
+
     await db.users.update_one(
         {"user_id": payment["user_id"]},
         {"$inc": {"wallet_balance": payment["amount"]}}
     )
-    
+
     await db.payments.update_one(
         {"payment_id": payment_id},
         {"$set": {"status": "approved"}}
     )
-    
+
     return {"message": "Fizetés jóváhagyva, egyenleg frissítve"}
 
 @fastapi_app.put("/api/admin/payments/{payment_id}/reject")
@@ -969,12 +999,12 @@ async def get_messages(friend_id: str, current_user: User = Depends(get_current_
         },
         {"_id": 0}
     ).sort("timestamp", 1).to_list(1000)
-    
+
     await db.messages.update_many(
         {"from_user_id": friend_id, "to_user_id": current_user.user_id, "read_status": False},
         {"$set": {"read_status": True}}
     )
-    
+
     return messages
 
 fastapi_app.add_middleware(
@@ -984,35 +1014,41 @@ fastapi_app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Scheduler for automatic event cleanup
 scheduler = AsyncIOScheduler()
 
 async def delete_expired_events():
-    """Delete events that have passed their date"""
+    """Delete events that have passed their end date, or date if end_date is missing."""
     try:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc).isoformat()
+
         result = await db.events.delete_many({
-            "date": {"$lt": now.isoformat()}
+            "$or": [
+                {"end_date": {"$ne": None, "$lt": now}},
+                {
+                    "$and": [
+                        {"$or": [{"end_date": None}, {"end_date": {"$exists": False}}]},
+                        {"date": {"$lt": now}}
+                    ]
+                }
+            ]
         })
+
         if result.deleted_count > 0:
             logger.info(f"Deleted {result.deleted_count} expired events")
     except Exception as e:
         logger.error(f"Error deleting expired events: {e}")
 
-# Schedule to run every day at 2 AM
 scheduler.add_job(
     delete_expired_events,
-    CronTrigger(hour=2, minute=0),
-    id='delete_expired_events',
+    "interval",
+    seconds=10,
+    id="delete_expired_events",
     replace_existing=True
 )
-
 @fastapi_app.on_event("startup")
 async def startup_event():
     scheduler.start()
     logger.info("Event cleanup scheduler started")
-    # Run cleanup on startup as well
     await delete_expired_events()
 
 @fastapi_app.on_event("shutdown")
